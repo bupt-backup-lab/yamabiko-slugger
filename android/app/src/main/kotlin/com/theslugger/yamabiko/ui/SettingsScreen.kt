@@ -3,31 +3,48 @@ package com.theslugger.yamabiko.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -54,12 +71,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.theslugger.tsubasa.routing.RoutingAction
 import com.theslugger.tsubasa.routing.SplitRules
 import com.theslugger.tsubasa.transport.TsubasaEngine
 import com.theslugger.yamabiko.data.AppListLoadResult
 import com.theslugger.yamabiko.data.AppListPermissionHelper
 import com.theslugger.yamabiko.data.AppListPermissionStatus
+import com.theslugger.yamabiko.data.AppPackageListCodec
 import com.theslugger.yamabiko.data.CommonBypassApps
 import com.theslugger.yamabiko.data.CommonProxyApps
 import com.theslugger.yamabiko.data.InstalledAppEntry
@@ -71,6 +91,7 @@ import com.theslugger.yamabiko.model.RoutingPolicy
 import com.theslugger.yamabiko.model.ShinkansenLine
 import com.theslugger.yamabiko.vpn.RuntimeUiState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -86,6 +107,7 @@ fun SettingsScreen(
     onSetAppRoutingMode: (AppRoutingMode) -> Unit = {},
     onSetCommonAppsEnabled: (Boolean) -> Unit,
     onSetAppSelected: (String, Boolean) -> Unit,
+    onSetSelectedApps: (Set<String>) -> Unit = {},
     onResetAppSelectionToPreset: () -> Unit = {},
     onClearAppSelection: () -> Unit = {},
     onApplyAppRoutingChanges: () -> Unit = {},
@@ -535,6 +557,7 @@ fun SettingsScreen(
             selectedSet = effectiveSelectedSet,
             manualCustomPackages = if (isProxySelectedMode) appConfig.customProxyApps else appConfig.customBypassApps,
             onToggleApp = onSetAppSelected,
+            onSetSelectedApps = onSetSelectedApps,
             onResetPreset = onResetAppSelectionToPreset,
             onClearAll = onClearAppSelection,
             onRequestPermission = onRequestAppListPermission,
@@ -660,6 +683,7 @@ private fun AppRoutingPickerDialog(
     selectedSet: Set<String>,
     manualCustomPackages: List<String>,
     onToggleApp: (String, Boolean) -> Unit,
+    onSetSelectedApps: (Set<String>) -> Unit,
     onResetPreset: () -> Unit,
     onClearAll: () -> Unit,
     onRequestPermission: () -> Unit,
@@ -667,12 +691,24 @@ private fun AppRoutingPickerDialog(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
     val isProxyMode = mode == AppRoutingMode.PROXY_SELECTED
     var query by remember { mutableStateOf("") }
     var filterTab by remember { mutableStateOf(0) } // 0 = 全部, 1 = 已勾选, 2 = 推荐
     var showSystemApps by remember { mutableStateOf(false) }
     var manualPkgInput by remember { mutableStateOf("") }
     var autoPromptedOnce by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importInitialText by remember { mutableStateOf("") }
+    var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(statusNotice) {
+        if (statusNotice != null) {
+            delay(2600)
+            statusNotice = null
+        }
+    }
 
     // If the ROM supports the runtime GET_INSTALLED_APPS dialog and it is currently denied,
     // prompt once automatically when the user opens the app picker.
@@ -720,16 +756,170 @@ private fun AppRoutingPickerDialog(
     }
     val installedPkgSet = remember(allApps) { allApps.map { it.packageName }.toHashSet() }
 
-    AlertDialog(
+    val actionSelectAllVisible: () -> Unit = {
+        val visiblePkgs = filtered.map { it.packageName }
+        if (visiblePkgs.isEmpty()) {
+            statusNotice = "当前列表为空"
+        } else {
+            val next = LinkedHashSet(selectedSet).apply { addAll(visiblePkgs) }
+            onSetSelectedApps(next)
+            statusNotice = "已全选当前列表 ${visiblePkgs.size} 个应用"
+        }
+    }
+
+    val actionInvertVisible: () -> Unit = {
+        val visiblePkgs = filtered.map { it.packageName }
+        if (visiblePkgs.isEmpty()) {
+            statusNotice = "当前列表为空，无法反选"
+        } else {
+            val next = AppPackageListCodec.invertSelection(visiblePkgs, selectedSet)
+            onSetSelectedApps(next)
+            statusNotice = "已反选当前列表（当前共选 ${next.size} 个）"
+        }
+    }
+
+    val actionClearAll: () -> Unit = {
+        onClearAll()
+        statusNotice = "已清空全部勾选"
+    }
+
+    val actionResetPreset: () -> Unit = {
+        onResetPreset()
+        statusNotice = "已恢复默认推荐应用"
+    }
+
+    val actionOpenImport: () -> Unit = {
+        importInitialText = clipboard.getText()?.text.orEmpty()
+        showImportDialog = true
+    }
+
+    val actionExportSelected: () -> Unit = {
+        if (selectedSet.isEmpty()) {
+            statusNotice = "当前未勾选任何应用"
+        } else {
+            val formatted = AppPackageListCodec.formatPackages(selectedSet)
+            clipboard.setText(AnnotatedString(formatted))
+            statusNotice = "已导出 ${selectedSet.size} 个已选包名到剪贴板"
+        }
+    }
+
+    val actionCopyAllPackages: () -> Unit = {
+        val pkgs = filtered.map { it.packageName }.distinct()
+        if (pkgs.isEmpty()) {
+            statusNotice = "当前列表没有可复制的包名"
+        } else {
+            clipboard.setText(AnnotatedString(AppPackageListCodec.formatPackages(pkgs)))
+            statusNotice = "已复制 ${pkgs.size} 个包名到剪贴板"
+        }
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = if (isProxyMode) "应用分流管理（勾选为走代理）" else "应用分流管理（勾选为直连）",
-                style = MaterialTheme.typography.titleMedium
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .fillMaxHeight(0.88f),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isProxyMode) "应用分流管理（勾选为走代理）" else "应用分流管理（勾选为直连）",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "已选 $selectedVisibleCount / 本机 ${allApps.size}" +
+                                if (selectedSet.size > selectedVisibleCount) "（含未安装 ${selectedSet.size - selectedVisibleCount}）" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = { showMoreMenu = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "更多操作")
+                        }
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("全选当前列表") },
+                                leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    actionSelectAllVisible()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("反选当前列表") },
+                                leadingIcon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    actionInvertVisible()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("清空全部勾选") },
+                                leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    actionClearAll()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("恢复推荐预设") },
+                                leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    actionResetPreset()
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("从剪贴板导入") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    actionOpenImport()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("导出已选包名到剪贴板") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    actionExportSelected()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("复制全部包名（当前列表）") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    actionCopyAllPackages()
+                                }
+                            )
+                        }
+                    }
+                }
+
                 if (appListStatus != AppListPermissionStatus.GRANTED) {
                     AppListPermissionBanner(
                         status = appListStatus,
@@ -738,23 +928,27 @@ private fun AppRoutingPickerDialog(
                         onOpenSettings = onOpenSettings,
                         onRefresh = onRefresh
                     )
-                } else {
-                    Text(
-                        text = if (isProxyMode) "勾选的应用走代理，其余直连" else "勾选的应用直连，其余走规则",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
+
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = { Text("搜索应用名称或包名") },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "清除搜索")
+                            }
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     FilterChip(
                         selected = filterTab == 0,
@@ -772,30 +966,38 @@ private fun AppRoutingPickerDialog(
                         label = { Text("推荐", fontSize = 12.sp) }
                     )
                 }
+
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable { showSystemApps = !showSystemApps }
+                    PickerQuickActionButton("反选", onClick = actionInvertVisible)
+                    PickerQuickActionButton("清空", onClick = actionClearAll)
+                    PickerQuickActionButton("导入", onClick = actionOpenImport)
+                    PickerQuickActionButton("导出已选", onClick = actionExportSelected)
+                    PickerQuickActionButton("复制全部", onClick = actionCopyAllPackages)
+                    PickerQuickActionButton("全选", onClick = actionSelectAllVisible)
+                    PickerQuickActionButton("恢复推荐", onClick = actionResetPreset)
+                }
+
+                statusNotice?.let { notice ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Checkbox(
-                            checked = showSystemApps,
-                            onCheckedChange = { showSystemApps = it }
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
-                        Text("显示系统应用", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = onResetPreset) {
-                            Text("恢复推荐", fontSize = 12.sp)
-                        }
-                        TextButton(onClick = onClearAll) {
-                            Text("清空", fontSize = 12.sp)
-                        }
                     }
                 }
+
                 if (appListStatus != AppListPermissionStatus.GRANTED) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -812,9 +1014,12 @@ private fun AppRoutingPickerDialog(
                         TextButton(
                             onClick = {
                                 val pkg = manualPkgInput.trim()
-                                if (pkg.contains('.') && !pkg.contains(' ')) {
+                                if (AppPackageListCodec.isValidPackageName(pkg)) {
                                     onToggleApp(pkg, true)
                                     manualPkgInput = ""
+                                    statusNotice = "已添加 $pkg"
+                                } else {
+                                    statusNotice = "包名格式无效"
                                 }
                             }
                         ) {
@@ -822,82 +1027,264 @@ private fun AppRoutingPickerDialog(
                         }
                     }
                 }
-                if (filtered.isEmpty()) {
-                    Text(
-                        text = if (appListStatus != AppListPermissionStatus.GRANTED) {
-                            "未读取到已安装应用。请点击上方「请求权限」或「前往系统设置」开启「读取应用列表」后返回自动刷新，或直接按包名手动添加。"
-                        } else {
-                            "没有匹配的应用。"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 280.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        items(filtered, key = { it.packageName }) { app ->
-                            val checked = selectedSet.contains(app.packageName)
-                            val isPreset = presetSet.contains(app.packageName)
-                            val isManualOnly = !installedPkgSet.contains(app.packageName)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onToggleApp(app.packageName, !checked) }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { onToggleApp(app.packageName, it) }
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    if (filtered.isEmpty()) {
+                        Text(
+                            text = if (appListStatus != AppListPermissionStatus.GRANTED) {
+                                "未读取到已安装应用。请点击上方「请求权限」或「前往系统设置」开启「读取应用列表」后返回自动刷新，或使用「从剪贴板导入」/ 手动添加包名。"
+                            } else {
+                                "没有匹配的应用。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            items(filtered, key = { it.packageName }) { app ->
+                                val checked = selectedSet.contains(app.packageName)
+                                val isPreset = presetSet.contains(app.packageName)
+                                val isManualOnly = !installedPkgSet.contains(app.packageName)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onToggleApp(app.packageName, !checked) }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { onToggleApp(app.packageName, it) }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = app.label,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (isManualOnly) {
+                                                Text(
+                                                    text = "手动",
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.tertiary
+                                                )
+                                            } else if (isPreset) {
+                                                Text(
+                                                    text = if (isProxyMode) "推荐" else "常用",
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            if (app.isSystem) {
+                                                Text(
+                                                    text = "系统",
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
                                         Text(
-                                            text = app.label,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            text = app.packageName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (isManualOnly) {
-                                            Text(
-                                                text = "手动",
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.tertiary
-                                            )
-                                        } else if (isPreset) {
-                                            Text(
-                                                text = if (isProxyMode) "推荐" else "常用",
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
                                     }
-                                    Text(
-                                        text = app.packageName,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(app.packageName))
+                                            statusNotice = "已复制包名：${app.packageName}"
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = "复制包名",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { showSystemApps = !showSystemApps }
+                    ) {
+                        Checkbox(
+                            checked = showSystemApps,
+                            onCheckedChange = { showSystemApps = it }
+                        )
+                        Text("显示系统应用", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
+                    ) {
+                        Text("完成")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showImportDialog) {
+        ClipboardAppImportDialog(
+            initialText = importInitialText,
+            installedPkgSet = installedPkgSet,
+            onReadClipboard = { clipboard.getText()?.text.orEmpty() },
+            onMergeImport = { imported ->
+                val merged = LinkedHashSet(selectedSet).apply { addAll(imported) }
+                onSetSelectedApps(merged)
+                showImportDialog = false
+                statusNotice = "已追加导入 ${imported.size} 个包名（当前共选 ${merged.size} 个）"
+            },
+            onReplaceImport = { imported ->
+                onSetSelectedApps(imported.toSet())
+                showImportDialog = false
+                statusNotice = "已覆盖导入 ${imported.size} 个包名"
+            },
+            onDismiss = { showImportDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun PickerQuickActionButton(
+    label: String,
+    onClick: () -> Unit
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = CircleShape,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+        modifier = Modifier.height(32.dp)
+    ) {
+        Text(label, fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun ClipboardAppImportDialog(
+    initialText: String,
+    installedPkgSet: Set<String>,
+    onReadClipboard: () -> String,
+    onMergeImport: (List<String>) -> Unit,
+    onReplaceImport: (List<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var rawText by remember(initialText) { mutableStateOf(initialText) }
+    val parsedPackages = remember(rawText) { AppPackageListCodec.parseClipboardPackages(rawText) }
+    val installedCount = remember(parsedPackages, installedPkgSet) {
+        parsedPackages.count { installedPkgSet.contains(it) }
+    }
+    val uninstalledCount = parsedPackages.size - installedCount
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("从剪贴板导入包名", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "支持纯文本换行、逗号/空格分隔、Clash YAML (- pkg)、JSON、adb pm list (package:pkg) 等格式，自动保留全部有效包名（含未安装应用）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { rawText = onReadClipboard() },
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("重新读取剪贴板", fontSize = 12.sp)
+                    }
+                    if (rawText.isNotEmpty()) {
+                        TextButton(
+                            onClick = { rawText = "" },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text("清空输入", fontSize = 12.sp)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = rawText,
+                    onValueChange = { rawText = it },
+                    placeholder = {
+                        Text(
+                            "com.android.chrome\norg.telegram.messenger\n- com.whatsapp",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    },
+                    minLines = 5,
+                    maxLines = 10,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = if (parsedPackages.isEmpty()) {
+                        "暂未识别到有效包名"
+                    } else {
+                        "已识别 ${parsedPackages.size} 个包名（本机已安装 $installedCount 个，未安装/手动 $uninstalledCount 个）"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (parsedPackages.isEmpty()) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("完成") }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = { onReplaceImport(parsedPackages) },
+                    enabled = parsedPackages.isNotEmpty()
+                ) {
+                    Text("覆盖导入")
+                }
+                Button(
+                    onClick = { onMergeImport(parsedPackages) },
+                    enabled = parsedPackages.isNotEmpty()
+                ) {
+                    Text("追加导入")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
         }
     )
 }

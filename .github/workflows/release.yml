@@ -1,6 +1,8 @@
 name: Release (macOS DMG + Windows x64 + Android APK + iOS Unsigned IPA)
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -23,11 +25,12 @@ jobs:
         id: resolve
         env:
           INPUT_TAG: ${{ github.event.inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           REF_NAME: ${{ github.ref_name }}
           RUN_NUM: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          TAG="${INPUT_TAG:-$REF_NAME}"
+          TAG="${INPUT_TAG:-${RELEASE_TAG:-$REF_NAME}}"
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
             echo "ERROR: Invalid release tag format: '$TAG' (expected vMAJOR.MINOR.PATCH[-prerelease])" >&2
             exit 1
@@ -300,13 +303,13 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           cache-dependency-path: third_party/tsubasa/go.sum
 
-      - name: Run TsubasaCore Kotlin unit & interop tests
+      - name: Run TsubasaCore & App Kotlin unit tests
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :tsubasa-core:test --no-daemon --console=plain
+          ./gradlew :tsubasa-core:test :app:testDebugUnitTest --no-daemon --console=plain
 
-      - name: Build signed Android Release APK
+      - name: Build Android APK
         working-directory: android
         env:
           TAG: ${{ needs.meta.outputs.tag }}
@@ -318,21 +321,24 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is required for release builds (fail-closed)." >&2
-            exit 1
-          fi
-          (
-            umask 077
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/yamabiko-release.jks"
-          )
-          chmod 600 "$RUNNER_TEMP/yamabiko-release.jks"
-          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/yamabiko-release.jks"
-          export ANDROID_REQUIRE_RELEASE_SIGNING=true
-
-          ./gradlew :app:assembleRelease --no-daemon --console=plain
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/Yamabiko-Android-${TAG}.apk"
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            (
+              umask 077
+              echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/yamabiko-release.jks"
+            )
+            chmod 600 "$RUNNER_TEMP/yamabiko-release.jks"
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/yamabiko-release.jks"
+            export ANDROID_REQUIRE_RELEASE_SIGNING=true
+            export ANDROID_REQUIRE_NATIVE=true
+            ./gradlew :app:assembleRelease --no-daemon --console=plain
+            cp app/build/outputs/apk/release/app-release.apk "dist/Yamabiko-Android-${TAG}.apk"
+          else
+            echo "INFO: ANDROID_KEYSTORE_BASE64 not configured; building Debug APK (release signing requires keystore secrets)."
+            export ANDROID_REQUIRE_NATIVE=true
+            ./gradlew :app:assembleDebug --no-daemon --console=plain
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/Yamabiko-Android-${TAG}-debug.apk"
+          fi
           ls -lh dist/
 
       - name: Clean up temporary Android keystore
@@ -568,7 +574,9 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "Yamabiko ${TAG}" --notes-file release-notes.md
+            if [ "${GITHUB_EVENT_NAME:-}" != "release" ]; then
+              gh release edit "$TAG" --title "Yamabiko ${TAG}" --notes-file release-notes.md
+            fi
           else
             gh release create "$TAG" release-assets/* \
               --title "Yamabiko ${TAG}" \

@@ -192,6 +192,7 @@ class MainActivity : ComponentActivity() {
                     onSetAppRoutingMode = { mode -> setAppRoutingMode(mode) },
                     onSetCommonAppsEnabled = { enabled -> setCommonAppsEnabled(enabled) },
                     onSetAppSelected = { pkg, selected -> setAppSelected(pkg, selected) },
+                    onSetSelectedApps = { pkgs -> app.store.setSelectedApps(pkgs) },
                     onResetAppSelectionToPreset = { app.store.resetAppSelectionToPreset() },
                     onClearAppSelection = { app.store.clearAppSelection() },
                     onApplyAppRoutingChanges = { applyAppRoutingChangesIfActive() },

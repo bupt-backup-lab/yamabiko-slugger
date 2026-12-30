@@ -255,6 +255,61 @@ class NodeStore(context: Context) {
         }
     }
 
+    /**
+     * Atomically replaces the effective selected package set for the active [AppRoutingMode]
+     * in a single config persistence write.
+     */
+    fun setSelectedApps(selectedPackages: Set<String>) {
+        val normalized = selectedPackages
+            .asSequence()
+            .map { it.trim() }
+            .filter { AppPackageListCodec.isValidPackageName(it) }
+            .toSet()
+
+        update { cfg ->
+            when (cfg.appRoutingMode) {
+                com.theslugger.yamabiko.model.AppRoutingMode.PROXY_SELECTED -> {
+                    if (normalized.isEmpty()) {
+                        cfg.copy(
+                            proxyCommonApps = false,
+                            customProxyApps = emptyList(),
+                            excludedProxyApps = emptyList()
+                        )
+                    } else if (cfg.proxyCommonApps) {
+                        cfg.copy(
+                            customProxyApps = normalized.filterNot { CommonProxyApps.packages.contains(it) }.sorted(),
+                            excludedProxyApps = CommonProxyApps.packages.filterNot { normalized.contains(it) }.sorted()
+                        )
+                    } else {
+                        cfg.copy(
+                            customProxyApps = normalized.sorted(),
+                            excludedProxyApps = emptyList()
+                        )
+                    }
+                }
+                com.theslugger.yamabiko.model.AppRoutingMode.BYPASS_SELECTED -> {
+                    if (normalized.isEmpty()) {
+                        cfg.copy(
+                            bypassCommonApps = false,
+                            customBypassApps = emptyList(),
+                            excludedCommonApps = emptyList()
+                        )
+                    } else if (cfg.bypassCommonApps) {
+                        cfg.copy(
+                            customBypassApps = normalized.filterNot { CommonBypassApps.packages.contains(it) }.sorted(),
+                            excludedCommonApps = CommonBypassApps.packages.filterNot { normalized.contains(it) }.sorted()
+                        )
+                    } else {
+                        cfg.copy(
+                            customBypassApps = normalized.sorted(),
+                            excludedCommonApps = emptyList()
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun setBypassCommonApps(enabled: Boolean) {
         update { cfg -> cfg.copy(bypassCommonApps = enabled) }
     }

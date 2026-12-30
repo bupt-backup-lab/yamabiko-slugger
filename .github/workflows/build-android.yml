@@ -1,6 +1,8 @@
 name: Build Android APK
 
 on:
+  push:
+    branches: [mainuse]
   workflow_dispatch:
     inputs:
       build_number:
@@ -41,11 +43,11 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
 
-      - name: Run TsubasaCore Kotlin unit & interop tests
+      - name: Run TsubasaCore & App Kotlin unit tests
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :tsubasa-core:test --no-daemon --console=plain
+          ./gradlew :tsubasa-core:test :app:testDebugUnitTest --no-daemon --console=plain
 
       - name: Build Android APK
         working-directory: android
